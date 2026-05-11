@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>財務会計データ ダッシュボード</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>">
+
+  <!--
+    使い方
+    1. このHTMLをCSVと同じフォルダに保存します。例: dashboard.html
+    2. DEFAULT_CSV_FILE を実際のCSVファイル名に合わせます。
+    3. ローカルで開いて「CSVを選択」から読み込んでください。
+       ブラウザの制限により、HTMLがローカルファイルを自動で読むには簡易サーバ起動が必要な場合があります。
+       例: python -m http.server 8000
+       その後 http://localhost:8000/dashboard.html を開きます。
+  -->
+
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10/dayjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10/plugin/customParseFormat.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10/locale/ja.js"></script>
+
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #111c33;
+      --panel-2: #16233d;
+      --panel-3: #1b2b4a;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --line: rgba(148, 163, 184, .25);
+      --accent: #60a5fa;
+      --accent-2: #34d399;
+      --danger: #fb7185;
+      --warning: #fbbf24;
+      --shadow: 0 18px 45px rgba(0,0,0,.25);
+      --radius: 18px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans JP", sans-serif;
+      background: radial-gradient(circle at top left, rgba(96,165,250,.20), transparent 34%), var(--bg);
+      color: var(--text);
+    }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(14px);
+      background: rgba(15, 23, 42, .82);
+      border-bottom: 1px solid var(--line);
+    }
+    .wrap { max-width: 1480px; margin: 0 auto; padding: 22px; }
+    .topbar { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: clamp(22px, 2vw, 34px); letter-spacing: .02em; }
+    .subtitle { color: var(--muted); margin-top: 6px; font-size: 14px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    button, .file-label, select, input {
+      border: 1px solid var(--line);
+      background: rgba(22, 35, 61, .92);
+      color: var(--text);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font: inherit;
+      max-width: 100%;
+      min-width: 0;
+    }
+    button, .file-label { cursor: pointer; transition: transform .15s ease, border-color .15s ease, background .15s ease; }
+    button:hover, .file-label:hover { transform: translateY(-1px); border-color: rgba(96,165,250,.7); background: rgba(30, 48, 83, .95); }
+    input[type="file"] { display: none; }
+    main { max-width: 1480px; margin: 0 auto; padding: 22px; }
+    .dropzone {
+      border: 1px dashed rgba(96,165,250,.55);
+      background: rgba(17,28,51,.72);
+      border-radius: var(--radius);
+      padding: 18px;
+      margin-bottom: 18px;
+      box-shadow: var(--shadow);
+    }
+    .dropzone.drag { background: rgba(96,165,250,.13); }
+    .grid { display: grid; gap: 16px; }
+    .kpis { grid-template-columns: repeat(6, minmax(150px, 1fr)); }
+    .two { grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); }
+    .three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .card {
+      background: linear-gradient(180deg, rgba(22,35,61,.95), rgba(17,28,51,.95));
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 16px;
+      box-shadow: var(--shadow);
+      min-width: 0;
+    }
+    .card h2 { margin: 0 0 12px; font-size: 17px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+    .kpi-title { color: var(--muted); font-size: 12px; }
+    .kpi-value { margin-top: 8px; font-size: clamp(19px, 2vw, 30px); font-weight: 800; word-break: break-all; }
+    .kpi-sub { margin-top: 6px; color: var(--muted); font-size: 12px; }
+    .filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 16px 0; }
+    .filter-block { min-width: 0; overflow: hidden; }
+    .filter-block label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+    .filter-block select, .filter-block input { width: 100%; box-sizing: border-box; }
+    canvas { width: 100% !important; max-height: 380px; }
+    .table-tools { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border-bottom: 1px solid rgba(148,163,184,.16); padding: 9px 8px; text-align: left; white-space: nowrap; }
+    th { color: #cbd5e1; position: sticky; top: 0; background: var(--panel-2); z-index: 5; cursor: pointer; }
+    td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .table-wrap { overflow: auto; max-height: 560px; border: 1px solid rgba(148,163,184,.16); border-radius: 14px; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: rgba(15,23,42,.45); padding: 4px 8px; border-radius: 999px; color: var(--muted); font-size: 12px; }
+    .status { color: var(--muted); font-size: 13px; }
+    .pill-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .pill { border: 1px solid var(--line); border-radius: 999px; padding: 6px 9px; color: var(--muted); font-size: 12px; background: rgba(15,23,42,.3); }
+    .empty { padding: 28px; color: var(--muted); text-align: center; }
+    .help-btn { padding: 2px 8px; font-size: 13px; border-radius: 50%; min-width: 24px; line-height: 1.4; }
+    dialog { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; max-width: 420px; width: 90%; }
+    dialog::backdrop { background: rgba(0,0,0,.6); }
+    dialog h3 { margin: 0 0 12px; font-size: 16px; }
+    dialog p { margin: 0 0 10px; font-size: 14px; color: var(--muted); line-height: 1.6; }
+    dialog button { margin-top: 12px; }
+    @media (max-width: 1100px) { .kpis, .filters, .two, .three { grid-template-columns: 1fr 1fr; } }
+    @media (max-width: 720px) { .kpis, .filters, .two, .three { grid-template-columns: 1fr 1fr; } .wrap, main { padding: 10px; } h1 { font-size: 20px; } .topbar { gap: 10px; } .actions { gap: 6px; } button, .file-label, select, input { padding: 8px 10px; font-size: 13px; } }
+    @media (max-width: 480px) { .kpis, .filters, .two, .three { grid-template-columns: 1fr; } .wrap, main { padding: 8px; } .card { padding: 12px; } }
+  </style>
+</head>
+<body>
+<header>
+  <div class="wrap topbar">
+    <div>
+      <h1>財務会計データ ダッシュボード</h1>
+      <div class="subtitle">会計伝票明細CSVを読み込み、部署・勘定・月次・取引先・異常値を可視化します。</div>
+    </div>
+    <div class="actions">
+      <label class="file-label" for="csvInput">CSVを選択</label>
+      <input id="csvInput" type="file" accept=".csv,text/csv" />
+      <button id="tryAutoLoad">同階層CSVを読込</button>
+      <button id="resetFilters">フィルタ解除</button>
+      <button id="exportFiltered">絞込CSV出力</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section id="dropzone" class="dropzone">
+    <strong>CSVをここにドラッグ＆ドロップ</strong>
+    <div class="status" id="status">未読込。まずCSVを選択してください。同階層自動読込を使う場合は、HTML内の DEFAULT_CSV_FILE をファイル名に合わせてください。</div>
+    <div class="pill-row" id="columnPills"></div>
+  </section>
+
+  <section class="grid kpis" id="kpis"></section>
+
+  <section class="filters card">
+    <div class="filter-block"><label>会計年度</label><select id="fYear"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>会計年月</label><select id="fMonth"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>登録部署G</label><select id="fDeptG"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>登録部署</label><select id="fDept"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>負担部署G</label><select id="fCostDeptG"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>負担部署</label><select id="fCostDept"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>勘定科目</label><select id="fAccount"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>借方/貸方</label><select id="fDc"><option value="">すべて</option></select></div>
+    <div class="filter-block"><label>検索</label><input id="fSearch" placeholder="伝票番号・テキスト・取引先など" /></div>
+    <div class="filter-block"><label>金額下限（絶対値）</label><input id="fMinAbs" type="number" placeholder="例: 1000000" /></div>
+    <div class="filter-block"><label>表示件数</label><select id="pageSize"><option>50</option><option>100</option><option>300</option><option>1000</option></select></div>
+  </section>
+
+  <section class="grid two">
+    <div class="card"><h2>月次推移 <span class="hint">国内通貨額_正負号有</span></h2><canvas id="monthlyChart"></canvas></div>
+    <div class="card"><h2>借方/貸方構成 <button class="help-btn" onclick="$('dcHelpModal').showModal()">?</button></h2><canvas id="dcChart"></canvas></div>
+  </section>
+
+  <section class="grid three" style="margin-top:16px">
+    <div class="card"><h2>勘定科目 TOP10 <select id="accountChartMode" style="font-size:12px;padding:4px 8px;border-radius:8px;"><option value="signed">正負号有</option><option value="abs">絶対額</option></select></h2><canvas id="accountChart"></canvas></div>
+    <div class="card"><h2>登録部署G TOP10 <select id="deptChartMode" style="font-size:12px;padding:4px 8px;border-radius:8px;"><option value="signed">正負号有</option><option value="abs">絶対額</option></select></h2><canvas id="deptChart"></canvas></div>
+    <div class="card"><h2>仕入先/得意先 TOP10 <select id="partnerChartMode" style="font-size:12px;padding:4px 8px;border-radius:8px;"><option value="signed">正負号有</option><option value="abs">絶対額</option></select></h2><canvas id="partnerChart"></canvas></div>
+  </section>
+
+  <section class="grid two" style="margin-top:16px">
+    <div class="card">
+      <h2>高額明細 TOP20 <span class="hint">絶対額順</span></h2>
+      <div class="table-wrap"><table id="topTable"></table></div>
+    </div>
+    <div class="card">
+      <h2>データ品質チェック</h2>
+      <div id="qualityBox"></div>
+    </div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <div class="table-tools">
+      <h2 style="margin:0">前払一覧 <span class="hint">集約勘定コード5桁 = 14690</span></h2>
+      <span class="badge" id="prepaidBadge">0件</span>
+    </div>
+    <div class="grid three" style="margin-bottom:16px">
+      <div class="card"><div class="kpi-title">前払 件数</div><div class="kpi-value" id="prepaidCount">0</div><div class="kpi-sub">現在のフィルタ条件内</div></div>
+      <div class="card"><div class="kpi-title">前払 金額合計</div><div class="kpi-value" id="prepaidTotal">0</div><div class="kpi-sub">国内通貨額_正負号有</div></div>
+      <div class="card"><div class="kpi-title">前払 取引先数</div><div class="kpi-value" id="prepaidPartners">0</div><div class="kpi-sub">仕入先/得意先/ワンタイム</div></div>
+    </div>
+    <div class="grid two" style="margin-bottom:16px">
+      <div><h2>前払 月次推移</h2><canvas id="prepaidMonthlyChart"></canvas></div>
+      <div><h2>前払 取引先 TOP10</h2><canvas id="prepaidPartnerChart"></canvas></div>
+    </div>
+    <div class="table-wrap"><table id="prepaidTable"></table></div>
+  </section>
+
+  <section class="card" style="margin-top:16px">
+    <div class="table-tools">
+      <h2 style="margin:0">明細テーブル</h2>
+      <span class="badge" id="rowBadge">0件</span>
+    </div>
+    <div class="table-wrap"><table id="dataTable"></table></div>
+  </section>
+<dialog id="dcHelpModal">
+  <h3>借方/貸方構成の見方</h3>
+  <p>借方（S）と貸方（H）の絶対額比率を表示しています。</p>
+  <p><strong>借方が圧倒的に多い</strong> → その部署は主に費用を計上している</p>
+  <p><strong>貸方が多い</strong> → 振替や戻し入れが多い</p>
+  <button onclick="$('dcHelpModal').close()">閉じる</button>
+</dialog>
+</main>
+
+<script>
+dayjs.extend(dayjs_plugin_customParseFormat);
+dayjs.locale('ja');
+
+const DEFAULT_CSV_FILE = '財務会計汎用DL_負担部署指定_明細表_20260511113607.csv';
+const CSV_PATTERN = /^財務会計汎用DL_負担部署指定_明細表_(.+)\.csv$/;
+
+// ページ読み込み時に自動でCSVファイルを読み込む
+window.addEventListener('DOMContentLoaded', function() {
+  // 少し遅延させてから自動読み込みを試行
+  setTimeout(autoLoad, 500);
+});
+
+const COL = {
+  company: '会社コード', year: '会計年度', yearLabel: '会計年度_表示用', docNo: '会計伝票番号', lineNo: '会計伝票明細番号',
+  docDate: '会計伝票日付', postDate: '転記日付', ym: '会計年月', ymLabel: '会計年月_表示用', currency: '通貨コード', localCurrency: '国内通貨コード',
+  docType: '会計伝票タイプ', docTypeName: '会計伝票タイプ名', headerText: '会計伝票ヘッダテキスト', deptG: '登録部署G', deptGName: '登録部署G名',
+  dept: '登録部署', deptName: '登録部署名', userId: 'ユーザID', userName: 'ユーザ名', dcFlag: '借方貸方フラグ', dcName: '借方貸方名',
+  vendor: '仕入先コード', vendorName: '仕入先名', customer: '得意先コード', customerName: '得意先名', account: '勘定科目コード', accountName: '勘定科目名',
+  txAmountSigned: '取引通貨額_正負号有', localAmountSigned: '国内通貨額_正負号有', businessArea: '事業領域名', order: '内部指図コード', orderName: '内部指図名',
+  costDeptGName: '負担部署G名', costDeptName: '負担部署名', text: '会計伝票明細テキスト', itemText: '品目テキスト', aggregateAccountCode5: '集約勘定コード5桁', aggregateAccountCode: '集約勘定コード', aggregateAccount: '集約勘定名', category: 'カテゴリー名'
+};
+
+let rawRows = [];
+let filteredRows = [];
+let charts = {};
+let sortState = { key: COL.localAmountSigned, dir: 'desc' };
+
+const yen = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 0 });
+const numFmt = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 2 });
+const $ = id => document.getElementById(id);
+
+function parseNumber(v) {
+  if (v === null || v === undefined || v === '') return 0;
+  const s = String(v).replace(/[¥￥,\s]/g, '').replace(/^\((.*)\)$/, '-$1');
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+function normalize(v) { return (v ?? '').toString().trim(); }
+function amount(row) { return parseNumber(row[COL.localAmountSigned] || row['国内通貨額'] || row[COL.txAmountSigned]); }
+function partnerName(row) { return normalize(row[COL.vendorName]) || normalize(row[COL.customerName]) || normalize(row['ワンタイム取引先名称']) || '(未設定)'; }
+function accountLabel(row) { return `${normalize(row[COL.account]) || ''} ${normalize(row[COL.accountName]) || '(未設定)'}`.trim(); }
+function deptLabel(row) { return normalize(row[COL.deptGName]) || normalize(row[COL.deptName]) || normalize(row[COL.deptG]) || '(未設定)'; }
+function ymLabel(row) { return normalize(row[COL.ymLabel]) || normalize(row[COL.ym]) || '(未設定)'; }
+
+function setStatus(msg) { $('status').textContent = msg; }
+
+// BOMを検出してエンコーディングを自動判定する関数
+function detectEncoding(uint8Array) {
+  if (uint8Array[0] === 0xEF && uint8Array[1] === 0xBB && uint8Array[2] === 0xBF) return 'utf-8';
+  return 'shift_jis';
+}
+
+// CSVヘッダー行より前のメタデータ行を除去
+function stripMetaLines(text) {
+  const lines = text.split(/\r?\n/);
+  const idx = lines.findIndex(l => l.startsWith('"') && l.includes(','));
+  return idx > 0 ? lines.slice(idx).join('\n') : text;
+}
+
+function readCsvFile(file) {
+  setStatus(`読み込み中: ${file.name}`);
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const uint8 = new Uint8Array(e.target.result);
+    const encoding = detectEncoding(uint8);
+    console.log('Detected encoding:', encoding);
+    let text = new TextDecoder(encoding).decode(uint8);
+    text = text.replace(/^\uFEFF/, '');
+    text = stripMetaLines(text);
+    const result = Papa.parse(text, { header: true, skipEmptyLines: true, dynamicTyping: false });
+    handleRows(result.data, file.name, result.meta.fields || []);
+  };
+  reader.onerror = () => setStatus(`CSV読込エラー: ${reader.error.message}`);
+  reader.readAsArrayBuffer(file);
+}
+
+async function autoLoad() {
+  try {
+    setStatus('同階層のCSVを検索中...');
+    // 同階層のファイル一覧を取得してパターンに合致する最新CSVを探す
+    let targetFile = null;
+    
+    // 既知のファイル名を試行（ディレクトリリスティングが使えない環境向け）
+    // まずDEFAULT_CSV_FILEを試す
+    const defaultRes = await fetch(DEFAULT_CSV_FILE, { method: 'HEAD' }).catch(() => null);
+    if (defaultRes && defaultRes.ok) {
+      targetFile = DEFAULT_CSV_FILE;
+    }
+    
+    // ディレクトリリスティングを試行（簡易サーバなどで対応している場合）
+    if (!targetFile) {
+      try {
+        const dirRes = await fetch('./');
+        if (dirRes.ok) {
+          const html = await dirRes.text();
+          const links = [...html.matchAll(/href="([^"]*)"/g)].map(m => decodeURIComponent(m[1]));
+          const matches = links.filter(f => CSV_PATTERN.test(f)).sort().reverse();
+          if (matches.length) targetFile = matches[0];
+        }
+      } catch (e) { /* ディレクトリリスティング非対応 */ }
+    }
+    
+    if (!targetFile) {
+      setStatus('財務会計汎用DL_負担部署指定_明細表_*.csv が見つかりません。「CSVを選択」からファイルを読み込んでください。');
+      return;
+    }
+    
+    setStatus(`読み込み中: ${targetFile}`);
+    const res = await fetch(targetFile);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const uint8Array = new Uint8Array(await res.arrayBuffer());
+    const encoding = detectEncoding(uint8Array);
+    let text = new TextDecoder(encoding).decode(uint8Array);
+    text = text.replace(/^\uFEFF/, '');
+    text = stripMetaLines(text);
+    const result = Papa.parse(text, { header: true, skipEmptyLines: true });
+    handleRows(result.data, targetFile, result.meta.fields || []);
+  } catch (e) {
+    console.error('Auto load error:', e);
+    setStatus(`自動読込に失敗しました。「CSVを選択」からファイルを読み込んでください。\n詳細: ${e.message}`);
+  }
+}
+
+function handleRows(rows, filename, fields) {
+  console.log('Original fields:', fields);
+  console.log('First row keys:', rows.length > 0 ? Object.keys(rows[0]) : 'No rows');
+  
+  // BOMを除去し、空の行をフィルタリング
+  rawRows = rows.filter(r => Object.values(r).some(v => normalize(v) !== ''));
+  
+  // 列名のBOMや特殊文字を除去
+  const cleanedRows = rawRows.map(row => {
+    const cleanedRow = {};
+    Object.keys(row).forEach(key => {
+      // BOMや不可視文字を除去
+      const cleanKey = key.replace(/^\uFEFF/, '').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
+      cleanedRow[cleanKey] = row[key];
+    });
+    return cleanedRow;
+  });
+  
+  rawRows = cleanedRows;
+  filteredRows = rawRows;
+  
+  // 実際のデータから列名を取得（fieldsよりも信頼性が高い）
+  const actualFields = rawRows.length > 0 ? Object.keys(rawRows[0]) : [];
+  console.log('Actual fields from data:', actualFields);
+  
+  setStatus(`${filename} を読み込みました。${rawRows.length.toLocaleString('ja-JP')} 行 / ${actualFields.length} 列`);
+  
+  // 実際のデータから列名を表示
+  $('columnPills').innerHTML = actualFields.slice(0, 18).map(c => `<span class="pill">${escapeHtml(c)}</span>`).join('') + (actualFields.length > 18 ? `<span class="pill">+${actualFields.length - 18}列</span>` : '');
+  
+  populateFilters();
+  applyFilters();
+}
+
+function populateFilters() {
+  fillSelect('fYear', unique(COL.year));
+  fillSelect('fMonth', unique(COL.ymLabel).length ? unique(COL.ymLabel) : unique(COL.ym));
+  fillSelect('fDeptG', unique(COL.deptGName).length ? unique(COL.deptGName) : unique(COL.deptG));
+  fillSelect('fDept', unique(COL.deptName).length ? unique(COL.deptName) : unique(COL.dept));
+  fillSelect('fAccount', Array.from(new Set(rawRows.map(accountLabel))).filter(Boolean).sort());
+  fillSelect('fDc', unique(COL.dcName).length ? unique(COL.dcName) : unique(COL.dcFlag));
+  fillSelect('fCostDeptG', unique(COL.costDeptGName));
+  fillSelect('fCostDept', unique(COL.costDeptName));
+}
+function unique(col) { return Array.from(new Set(rawRows.map(r => normalize(r[col])).filter(Boolean))).sort(); }
+function fillSelect(id, values) {
+  const el = $(id);
+  const current = el.value;
+  el.innerHTML = '<option value="">すべて</option>' + values.map(v => `<option value="${escapeAttr(v)}">${escapeHtml(v)}</option>`).join('');
+  if (values.includes(current)) el.value = current;
+}
+
+function applyFilters() {
+  const fy = $('fYear').value, fm = $('fMonth').value, fdg = $('fDeptG').value, fd = $('fDept').value, fa = $('fAccount').value, fdc = $('fDc').value;
+  const q = $('fSearch').value.trim().toLowerCase();
+  const minAbs = Number($('fMinAbs').value || 0);
+  filteredRows = rawRows.filter(r => {
+    if (fy && normalize(r[COL.year]) !== fy) return false;
+    if (fm && ymLabel(r) !== fm && normalize(r[COL.ym]) !== fm) return false;
+    if (fdg && deptLabel(r) !== fdg && normalize(r[COL.deptG]) !== fdg) return false;
+    if (fd && normalize(r[COL.deptName]) !== fd && normalize(r[COL.dept]) !== fd) return false;
+    if (fa && accountLabel(r) !== fa) return false;
+    if (fdc && normalize(r[COL.dcName]) !== fdc && normalize(r[COL.dcFlag]) !== fdc) return false;
+    const fcdg = $('fCostDeptG').value, fcd = $('fCostDept').value;
+    if (fcdg && normalize(r[COL.costDeptGName]) !== fcdg) return false;
+    if (fcd && normalize(r[COL.costDeptName]) !== fcd) return false;
+    if (minAbs && Math.abs(amount(r)) < minAbs) return false;
+    if (q) {
+      const hay = [COL.docNo, COL.headerText, COL.text, COL.userName, COL.vendorName, COL.customerName, COL.accountName, COL.deptName, COL.itemText]
+        .map(c => normalize(r[c]).toLowerCase()).join(' ');
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  renderAll();
+}
+
+function renderAll() {
+  renderKpis();
+  renderCharts();
+  renderTopTable();
+  renderQuality();
+  renderPrepaidList();
+  renderDataTable();
+}
+
+function renderKpis() {
+  const n = filteredRows.length;
+  const total = filteredRows.reduce((s,r) => s + amount(r), 0);
+  const debit = filteredRows.filter(r => /借|S/i.test(normalize(r[COL.dcName]) + normalize(r[COL.dcFlag]))).reduce((s,r) => s + Math.abs(amount(r)), 0);
+  const credit = filteredRows.filter(r => /貸|H/i.test(normalize(r[COL.dcName]) + normalize(r[COL.dcFlag]))).reduce((s,r) => s + Math.abs(amount(r)), 0);
+  const docs = new Set(filteredRows.map(r => normalize(r[COL.docNo])).filter(Boolean)).size;
+  const accounts = new Set(filteredRows.map(accountLabel).filter(Boolean)).size;
+  const partners = new Set(filteredRows.map(partnerName).filter(v => v !== '(未設定)')).size;
+  const kpis = [
+    ['明細行数', yen.format(n), `全体 ${yen.format(rawRows.length)} 行`],
+    ['伝票数', yen.format(docs), '会計伝票番号ベース'],
+    ['国内通貨額 合計', yen.format(total), '正負号有の純額'],
+    ['借方 絶対額', yen.format(debit), '借方判定ベース'],
+    ['貸方 絶対額', yen.format(credit), '貸方判定ベース'],
+    ['勘定/取引先', `${yen.format(accounts)} / ${yen.format(partners)}`, 'ユニーク件数']
+  ];
+  $('kpis').innerHTML = kpis.map(([t,v,s]) => `<div class="card"><div class="kpi-title">${t}</div><div class="kpi-value">${v}</div><div class="kpi-sub">${s}</div></div>`).join('');
+}
+
+function groupSum(rows, labelFn, valueFn = amount) {
+  const m = new Map();
+  for (const r of rows) {
+    const k = labelFn(r) || '(未設定)';
+    m.set(k, (m.get(k) || 0) + valueFn(r));
+  }
+  return Array.from(m, ([label, value]) => ({ label, value })).sort((a,b) => Math.abs(b.value) - Math.abs(a.value));
+}
+function groupCount(rows, labelFn) {
+  const m = new Map();
+  for (const r of rows) { const k = labelFn(r) || '(未設定)'; m.set(k, (m.get(k) || 0) + 1); }
+  return Array.from(m, ([label, value]) => ({ label, value })).sort((a,b) => b.value - a.value);
+}
+function makeChart(id, type, labels, data, options = {}) {
+  if (charts[id]) charts[id].destroy();
+  charts[id] = new Chart($(id), {
+    type,
+    data: { labels, datasets: [{ label: options.label || '金額', data, borderWidth: 2, tension: .25 }] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { labels: { color: '#cbd5e1' } }, tooltip: { callbacks: { label: ctx => { const v = ctx.parsed.x ?? ctx.parsed.y ?? ctx.parsed; return `${ctx.dataset.label}: ${yen.format(v)}`; } } } },
+      scales: type === 'doughnut' ? undefined : {
+        x: { ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,.10)' } },
+        y: { ticks: { color: '#94a3b8', callback: v => yen.format(v) }, grid: { color: 'rgba(148,163,184,.10)' } }
+      },
+      ...options.extra
+    }
+  });
+}
+function renderCharts() {
+  const monthly = groupSum(filteredRows, ymLabel).sort((a,b) => a.label.localeCompare(b.label, 'ja'));
+  makeChart('monthlyChart', 'line', monthly.map(x => x.label), monthly.map(x => x.value), { label: '国内通貨額' });
+
+  const dc = groupSum(filteredRows, r => normalize(r[COL.dcName]) || normalize(r[COL.dcFlag]) || '(未設定)', r => Math.abs(amount(r)));
+  makeChart('dcChart', 'doughnut', dc.map(x => x.label), dc.map(x => x.value), { label: '絶対額', extra: { scales: undefined } });
+
+  const accounts = groupSum(filteredRows, accountLabel, $('accountChartMode').value === 'abs' ? r => Math.abs(amount(r)) : amount).slice(0, 10).reverse();
+  makeChart('accountChart', 'bar', accounts.map(x => x.label), accounts.map(x => x.value), { label: '勘定科目', extra: { indexAxis: 'y' } });
+
+  const depts = groupSum(filteredRows, deptLabel, $('deptChartMode').value === 'abs' ? r => Math.abs(amount(r)) : amount).slice(0, 10).reverse();
+  makeChart('deptChart', 'bar', depts.map(x => x.label), depts.map(x => x.value), { label: '金額', extra: { indexAxis: 'y' } });
+
+  const partners = groupSum(filteredRows, partnerName, $('partnerChartMode').value === 'abs' ? r => Math.abs(amount(r)) : amount).slice(0, 10).reverse();
+  makeChart('partnerChart', 'bar', partners.map(x => x.label), partners.map(x => x.value), { label: '絶対額', extra: { indexAxis: 'y' } });
+}
+
+function renderTopTable() {
+  const cols = [COL.docNo, COL.ymLabel, COL.deptGName, COL.accountName, COL.dcName, COL.localAmountSigned, COL.text, COL.vendorName, COL.customerName];
+  const rows = [...filteredRows].sort((a,b) => Math.abs(amount(b)) - Math.abs(amount(a))).slice(0,20);
+  renderTable('topTable', rows, cols, false);
+}
+function renderQuality() {
+  const checks = [
+    ['金額ゼロ', filteredRows.filter(r => amount(r) === 0).length],
+    ['勘定科目名なし', filteredRows.filter(r => !normalize(r[COL.accountName])).length],
+    ['登録部署なし', filteredRows.filter(r => !normalize(r[COL.deptName]) && !normalize(r[COL.deptGName])).length],
+    ['明細テキストなし', filteredRows.filter(r => !normalize(r[COL.text])).length],
+    ['取引先名なし', filteredRows.filter(r => partnerName(r) === '(未設定)').length],
+    ['高額 100万円以上', filteredRows.filter(r => Math.abs(amount(r)) >= 1000000).length],
+    ['高額 1,000万円以上', filteredRows.filter(r => Math.abs(amount(r)) >= 10000000).length]
+  ];
+  $('qualityBox').innerHTML = `<table>${checks.map(([k,v]) => `<tr><td>${escapeHtml(k)}</td><td class="num">${yen.format(v)}</td><td class="num">${filteredRows.length ? numFmt.format(v / filteredRows.length * 100) : 0}%</td></tr>`).join('')}</table>`;
+}
+function isPrepaid(row) {
+  return normalize(row[COL.aggregateAccountCode5]) === '14690' || normalize(row[COL.aggregateAccountCode]) === '14690';
+}
+function renderPrepaidList() {
+  const rows = filteredRows.filter(isPrepaid);
+  const total = rows.reduce((s,r) => s + amount(r), 0);
+  const partners = new Set(rows.map(partnerName).filter(v => v !== '(未設定)')).size;
+  $('prepaidBadge').textContent = `${rows.length.toLocaleString('ja-JP')}件`;
+  $('prepaidCount').textContent = yen.format(rows.length);
+  $('prepaidTotal').textContent = yen.format(total);
+  $('prepaidPartners').textContent = yen.format(partners);
+
+  const monthly = groupSum(rows, ymLabel).sort((a,b) => a.label.localeCompare(b.label, 'ja'));
+  makeChart('prepaidMonthlyChart', 'line', monthly.map(x => x.label), monthly.map(x => x.value), { label: '前払金額' });
+
+  const partner = groupSum(rows, partnerName, r => Math.abs(amount(r))).slice(0, 10).reverse();
+  makeChart('prepaidPartnerChart', 'bar', partner.map(x => x.label), partner.map(x => x.value), { label: '前払絶対額', extra: { indexAxis: 'y' } });
+
+  const cols = [COL.company, COL.year, COL.docNo, COL.lineNo, COL.docDate, COL.postDate, COL.ymLabel, COL.deptGName, COL.deptName, COL.userName, COL.dcName, COL.vendorName, COL.customerName, COL.account, COL.accountName, COL.aggregateAccountCode5, COL.aggregateAccountCode, COL.aggregateAccount, COL.localAmountSigned, COL.text, COL.itemText, COL.category];
+  const tableRows = [...rows].sort((a,b) => Math.abs(amount(b)) - Math.abs(amount(a))).slice(0, 500);
+  renderTable('prepaidTable', tableRows, cols, false);
+}
+function renderDataTable() {
+  const cols = [COL.company, COL.year, COL.docNo, COL.lineNo, COL.docDate, COL.postDate, COL.ymLabel, COL.docTypeName, COL.deptGName, COL.deptName, COL.userName, COL.dcName, COL.vendorName, COL.customerName, COL.account, COL.accountName, COL.localAmountSigned, COL.businessArea, COL.costDeptName, COL.text, COL.itemText, COL.aggregateAccount, COL.category];
+  const size = Number($('pageSize').value || 50);
+  const rows = [...filteredRows].sort((a,b) => {
+    const av = sortState.key === COL.localAmountSigned ? amount(a) : normalize(a[sortState.key]);
+    const bv = sortState.key === COL.localAmountSigned ? amount(b) : normalize(b[sortState.key]);
+    const cmp = typeof av === 'number' ? av - bv : String(av).localeCompare(String(bv), 'ja');
+    return sortState.dir === 'asc' ? cmp : -cmp;
+  }).slice(0, size);
+  $('rowBadge').textContent = `${filteredRows.length.toLocaleString('ja-JP')}件中 ${rows.length.toLocaleString('ja-JP')}件表示`;
+  renderTable('dataTable', rows, cols, true);
+}
+function renderTable(id, rows, cols, sortable) {
+  const existingCols = cols.filter(c => rawRows.some(r => c in r));
+  if (!rows.length) { $(id).innerHTML = '<tr><td class="empty">表示するデータがありません</td></tr>'; return; }
+  const th = existingCols.map(c => `<th ${sortable ? `data-col="${escapeAttr(c)}"` : ''}>${escapeHtml(c)}${sortable && sortState.key === c ? (sortState.dir === 'asc' ? ' ▲' : ' ▼') : ''}</th>`).join('');
+  const trs = rows.map(r => `<tr>${existingCols.map(c => `<td class="${c.includes('額') ? 'num' : ''}">${escapeHtml(formatCell(c, r[c]))}</td>`).join('')}</tr>`).join('');
+  $(id).innerHTML = `<thead><tr>${th}</tr></thead><tbody>${trs}</tbody>`;
+  if (sortable) {
+    $(id).querySelectorAll('th').forEach(th => th.addEventListener('click', () => {
+      const key = th.dataset.col;
+      sortState = { key, dir: sortState.key === key && sortState.dir === 'desc' ? 'asc' : 'desc' };
+      renderDataTable();
+    }));
+  }
+}
+function formatCell(c, v) {
+  if (c.includes('額')) return yen.format(parseNumber(v));
+  return normalize(v);
+}
+function exportFilteredCsv() {
+  if (!filteredRows.length) return;
+  const csv = Papa.unparse(filteredRows);
+  const blob = new Blob([new Uint8Array([0xEF,0xBB,0xBF]), csv], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `filtered_finance_${dayjs().format('YYYYMMDD_HHmmss')}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function escapeHtml(s) { return normalize(s).replace(/[&<>"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch])); }
+function escapeAttr(s) { return escapeHtml(s).replace(/'/g, '&#39;'); }
+
+$('csvInput').addEventListener('change', e => { if (e.target.files[0]) readCsvFile(e.target.files[0]); });
+$('tryAutoLoad').addEventListener('click', autoLoad);
+$('resetFilters').addEventListener('click', () => {
+  ['fYear','fMonth','fDeptG','fDept','fCostDeptG','fCostDept','fAccount','fDc'].forEach(id => $(id).value = '');
+  $('fSearch').value = ''; $('fMinAbs').value = ''; applyFilters();
+});
+$('exportFiltered').addEventListener('click', exportFilteredCsv);
+$('accountChartMode').addEventListener('change', renderCharts);
+$('deptChartMode').addEventListener('change', renderCharts);
+$('partnerChartMode').addEventListener('change', renderCharts);
+['fYear','fMonth','fDeptG','fDept','fCostDeptG','fCostDept','fAccount','fDc','pageSize'].forEach(id => $(id).addEventListener('change', applyFilters));
+['fSearch','fMinAbs'].forEach(id => $(id).addEventListener('input', () => { clearTimeout(window.__filterTimer); window.__filterTimer = setTimeout(applyFilters, 180); }));
+
+const dz = $('dropzone');
+['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add('drag'); }));
+['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove('drag'); }));
+dz.addEventListener('drop', e => { const file = e.dataTransfer.files[0]; if (file) readCsvFile(file); });
+
+renderAll();
+</script>
+</body>
+</html>
